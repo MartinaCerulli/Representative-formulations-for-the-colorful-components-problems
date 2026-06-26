@@ -1,4 +1,4 @@
-# Representative-formulations-for-the-colorful-components-problems
+# Representative formulations for the colorful components problems
 
 This repository contains the complete computational results obtained by testing the formulations proposed in the paper *“Representative Formulations for the Colorful Components Problems”* by C. Sorgente, M. Cerulli, C. Archetti, and D. Delle Donne.
 
