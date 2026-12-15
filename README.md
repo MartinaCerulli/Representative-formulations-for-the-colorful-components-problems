@@ -1,6 +1,6 @@
-# Representative formulations for the colorful components problems
+# Representative flow-based formulations for the colorful components problems
 
-This repository contains the source code, the instances and the complete computational results obtained by testing the formulations proposed in the paper *“Representative Formulations for the Colorful Components Problems”* by C. Sorgente, M. Cerulli, C. Archetti, and D. Delle Donne.
+This repository contains the source code, the instances and the complete computational results obtained by testing the formulations proposed in the paper *“Representative flow-based formulations for the colorful components problems”* by C. Sorgente, M. Cerulli, C. Archetti, and D. Delle Donne.
 
 The paper studies representative formulations for three variants of the colorful components problems, namely MEC, MCC, and MOP. The computational experiments are performed on two sets of instances.
 
