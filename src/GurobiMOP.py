@@ -53,10 +53,17 @@ class MOPRepresentativeFormulation:
             self.all_sh_paths = {
                 node: nx.single_source_shortest_path(
                     nx.subgraph(self.instance.graph, [node] + [n for n in self.instance.graph
-                                                      if self.instance.graph.nodes[n]['color'] != self.instance.graph.nodes[node]['color']
+                                                               if self.instance.graph.nodes[n]['color'] !=
+                                                               self.instance.graph.nodes[node]['color']
                                                                and n > node]),
                     source=node,
-                    cutoff=len(self.instance.colors) - 1
+                    cutoff=len(set(
+                        self.instance.graph.nodes[n]['color']
+                        for n in [node] + [
+                            n for n in self.instance.graph
+                            if self.instance.graph.nodes[n]['color'] != self.instance.graph.nodes[node]['color']
+                            and n > node
+                        ])) - 1
                 )
                 for node in self.instance.graph.nodes
             }
@@ -66,29 +73,31 @@ class MOPRepresentativeFormulation:
                     if u <= w and self.representable_matrix[u][w] is None:
                         self.representable_matrix[u][w] = False
                 unknown_targets = [v for v in self.representable_matrix[u] if self.representable_matrix[u][v] is None]
-                sorted_unknown_targets = sorted(unknown_targets, key=lambda x: len(self.all_sh_paths[u][x]), reverse=True)
+                sorted_unknown_targets = sorted(unknown_targets, key=lambda x: len(self.all_sh_paths[u][x]),
+                                                reverse=True)
                 for v in sorted_unknown_targets:
                     if self.representable_matrix[u][v] is not None:
                         continue
                     colors_in_this_path = set([self.instance.graph.nodes[w]['color'] for w in self.all_sh_paths[u][v]])
-                    if len(colors_in_this_path) == len(self.all_sh_paths[u][v]):
+                    if len(colors_in_this_path) == len(self.all_sh_paths[u][v]):  # self.all_sh_paths[u][v] is colorful
                         for w1, w2 in list(combinations(self.all_sh_paths[u][v], 2)):
                             self.representable_matrix[min(w1, w2)][max(w1, w2)] = True
 
             for u in self.instance.graph.nodes:
                 existing_MIP = False
                 unknown_targets = [v for v in self.representable_matrix[u] if self.representable_matrix[u][v] is None]
-                sorted_unknown_targets = sorted(unknown_targets, key=lambda x: len(self.all_sh_paths[u][x]), reverse=True)
+                sorted_unknown_targets = sorted(unknown_targets, key=lambda x: len(self.all_sh_paths[u][x]),
+                                                reverse=True)
                 for v in sorted_unknown_targets:
                     if self.representable_matrix[u][v] is not None:
                         continue
                     if not existing_MIP:
                         instance_Vu = CCInstance(graph=nx.subgraph(
                             self.instance.graph, [u] + [n for n in self.instance.graph
-                                                           if self.instance.graph.nodes[n]['color'] !=
-                                                           self.instance.graph.nodes[u]['color']
-                                                           and n > u]),
-                            name=instance.instance_name+f"-{u}")
+                                                        if self.instance.graph.nodes[n]['color'] !=
+                                                        self.instance.graph.nodes[u]['color']
+                                                        and n > u]),
+                            name=self.instance.instance_name + f"-{u}")
                         colpathMIP = ColorfulPathMIP(
                             instance=instance_Vu,
                             timelimit=-1,
@@ -131,7 +140,7 @@ class MOPRepresentativeFormulation:
 
     def build(self):
         try:
-            self.modelID = "GurobiMOP"
+            self.modelID = "GurobiMOP-RF"
             if self.preprocessing:
                 self.modelID = self.modelID + "-PP"
 
@@ -152,18 +161,13 @@ class MOPRepresentativeFormulation:
                 name=["z({},{})".format(u, v) for (u, v) in z_pairs]
             )
 
-            y_pairs = [(min(u, v), max(u, v)) for (u, v) in self.instance.graph.edges]
-            self.y = self.grb.addVars(
-                [(u, v) for (u, v) in y_pairs],
-                lb=[0.0 for _ in y_pairs],
-                ub=[1.0 for _ in y_pairs],
-                vtype=GRB.BINARY,
-                name=["y({},{})".format(u, v) for (u, v) in y_pairs]
-            )
-
             obj = LinExpr()
-            for (u, v) in self.instance.graph.edges:
-                obj += self.y[(min(u, v), max(u, v))]
+            for (v, w) in self.instance.graph.edges:
+                end1, end2 = min(v, w), max(v, w)
+                Rv = set(self.can_represent[end1])
+                Rw = set(self.can_represent[end2])
+                for u in Rv.intersection(Rw):
+                    obj += self.z[(u, end1)]*self.z[(u, end2)]
             self.grb.setObjective(obj, GRB.MAXIMIZE)
 
             self.grb.addConstrs(
@@ -182,46 +186,6 @@ class MOPRepresentativeFormulation:
                 name="zConstr2"
             )
 
-            self.grb.addConstrs(
-                (
-                    self.y[min(v, w), max(v, w)] <= 1 + self.z[(u, v)] - self.z[(u, w)]
-                    for u in self.instance.graph.nodes
-                    for (v, w) in self.instance.graph.edges
-                    if v in self.representable_by[u] and w in self.representable_by[u]
-                ),
-                name="yConstr1"
-            )
-
-            self.grb.addConstrs(
-                (
-                    self.y[min(v, w), max(v, w)] <= 1 + self.z[(u, w)] - self.z[(u, v)]
-                    for u in self.instance.graph.nodes
-                    for (v, w) in self.instance.graph.edges
-                    if v in self.representable_by[u] and w in self.representable_by[u]
-                ),
-                name="yConstr2"
-            )
-
-            self.grb.addConstrs(
-                (
-                    self.y[min(v, w), max(v, w)] <= 1 - self.z[(u, v)] 
-                    for u in self.instance.graph.nodes
-                    for (v, w) in self.instance.graph.edges
-                    if v in self.representable_by[u] and w not in self.representable_by[u]
-                ),
-                name="yConstr3"
-            )
-
-            self.grb.addConstrs(
-                (
-                    self.y[min(v, w), max(v, w)] <= 1 - self.z[(u, w)] 
-                    for u in self.instance.graph.nodes
-                    for (v, w) in self.instance.graph.edges
-                    if v not in self.representable_by[u] and w in self.representable_by[u]
-                ),
-                name="yConstr4"
-            )
-
         except gp.GurobiError as e:
             print('Error code ' + str(e.errno) + ': ' + str(e))
 
@@ -230,42 +194,16 @@ class MOPRepresentativeFormulation:
 
     def solve(self):
         try:
-            self.grb.setParam('TimeLimit', self.timelimit)
+            remaining = self.timelimit - self.preprocessing_time
+            self.grb.setParam("TimeLimit", max(0.0, remaining))
             self.grb.setParam('Threads', 1)
 
             self.grb.optimize()
 
             nSolutions = self.grb.SolCount
             if nSolutions > 0:
-                self.nonremoved_edges = []
-                for (u, v) in self.instance.graph.edges:
-                    if self.y[min(u, v), max(u, v)].X > 0.5:
-                        self.nonremoved_edges.append((u, v))
-                feasibility_check = True
-                solG = nx.Graph()
-                solG.add_edges_from(self.nonremoved_edges)
-                self.solcomps = [comp for comp in nx.connected_components(solG)]
-                for comp in self.solcomps:
-                    cols = []
-                    for node in comp:
-                        cols.append(self.instance.graph.nodes[node]["color"])
-                    if len(cols) != len(set(cols)):
-                        feasibility_check = False
-                return {
-                    'Instance': self.instance.instance_name,
-                    'Status': self.grb.status,
-                    'Obj': self.grb.ObjVal,
-                    'Runtime': self.grb.runtime,
-                    'NodeCount': self.grb.NodeCount,
-                    'OpenNodeCount': self.grb.OpenNodeCount,
-                    'ObjBound': self.grb.ObjBound,
-                    'MIPGap': self.grb.MIPGap,
-                    'FeasibilityCheck': feasibility_check,
-                    'ColorfulComponents': self.solcomps,
-                    'NonRemovedEdges': self.nonremoved_edges,
-                    'ZPairs': len(self.z),
-                    'PreprocessTime': self.preprocessing_time
-                }
+                if self.verbose:
+                    print('Optimal value:  %f' % self.grb.ObjVal)
             return {
                 'Instance': self.instance.instance_name,
                 'Status': self.grb.status,

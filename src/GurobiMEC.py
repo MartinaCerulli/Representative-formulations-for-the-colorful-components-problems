@@ -1,14 +1,15 @@
 import os
+import copy
 import time
 from datetime import datetime
 import networkx as nx
 import pandas as pd
+from itertools import combinations
 from CCInstance import CCInstance
 from CCInstanceReader import CCInstanceReader
 import gurobipy as gp
-from gurobipy import GRB, LinExpr, quicksum
+from gurobipy import GRB, quicksum
 import argparse
-from itertools import combinations
 
 from ColorfulPath import ColorfulPathMIP
 
@@ -53,10 +54,17 @@ class MECRepresentativeFormulation:
             self.all_sh_paths = {
                 node: nx.single_source_shortest_path(
                     nx.subgraph(self.instance.graph, [node] + [n for n in self.instance.graph
-                                                      if self.instance.graph.nodes[n]['color'] != self.instance.graph.nodes[node]['color']
+                                                               if self.instance.graph.nodes[n]['color'] !=
+                                                               self.instance.graph.nodes[node]['color']
                                                                and n > node]),
                     source=node,
-                    cutoff=len(self.instance.colors) - 1
+                    cutoff=len(set(
+                        self.instance.graph.nodes[n]['color']
+                        for n in [node] + [
+                            n for n in self.instance.graph
+                            if self.instance.graph.nodes[n]['color'] != self.instance.graph.nodes[node]['color']
+                            and n > node
+                        ])) - 1
                 )
                 for node in self.instance.graph.nodes
             }
@@ -66,29 +74,31 @@ class MECRepresentativeFormulation:
                     if u <= w and self.representable_matrix[u][w] is None:
                         self.representable_matrix[u][w] = False
                 unknown_targets = [v for v in self.representable_matrix[u] if self.representable_matrix[u][v] is None]
-                sorted_unknown_targets = sorted(unknown_targets, key=lambda x: len(self.all_sh_paths[u][x]), reverse=True)
+                sorted_unknown_targets = sorted(unknown_targets, key=lambda x: len(self.all_sh_paths[u][x]),
+                                                reverse=True)
                 for v in sorted_unknown_targets:
                     if self.representable_matrix[u][v] is not None:
                         continue
                     colors_in_this_path = set([self.instance.graph.nodes[w]['color'] for w in self.all_sh_paths[u][v]])
-                    if len(colors_in_this_path) == len(self.all_sh_paths[u][v]):
+                    if len(colors_in_this_path) == len(self.all_sh_paths[u][v]):  # self.all_sh_paths[u][v] is colorful
                         for w1, w2 in list(combinations(self.all_sh_paths[u][v], 2)):
                             self.representable_matrix[min(w1, w2)][max(w1, w2)] = True
 
             for u in self.instance.graph.nodes:
                 existing_MIP = False
                 unknown_targets = [v for v in self.representable_matrix[u] if self.representable_matrix[u][v] is None]
-                sorted_unknown_targets = sorted(unknown_targets, key=lambda x: len(self.all_sh_paths[u][x]), reverse=True)
+                sorted_unknown_targets = sorted(unknown_targets, key=lambda x: len(self.all_sh_paths[u][x]),
+                                                reverse=True)
                 for v in sorted_unknown_targets:
                     if self.representable_matrix[u][v] is not None:
                         continue
                     if not existing_MIP:
                         instance_Vu = CCInstance(graph=nx.subgraph(
                             self.instance.graph, [u] + [n for n in self.instance.graph
-                                                           if self.instance.graph.nodes[n]['color'] !=
-                                                           self.instance.graph.nodes[u]['color']
-                                                           and n > u]),
-                            name=instance.instance_name+f"-{u}")
+                                                        if self.instance.graph.nodes[n]['color'] !=
+                                                        self.instance.graph.nodes[u]['color']
+                                                        and n > u]),
+                            name=self.instance.instance_name + f"-{u}")
                         colpathMIP = ColorfulPathMIP(
                             instance=instance_Vu,
                             timelimit=-1,
@@ -171,24 +181,39 @@ class MECRepresentativeFormulation:
                 name=["f({},{},{})".format(u, v, w) for (u, v, w) in f_tuples]
             )
 
-            x_pairs = [(v, w) for v in self.instance.graph.nodes for w in self.instance.graph.nodes if v < w]
-            self.x = self.grb.addVars(
-                [(v, w) for (v, w) in x_pairs],
-                lb=[0.0 for _ in x_pairs],
-                ub=[1.0 for _ in x_pairs],
-                vtype=GRB.BINARY,
-                name=["x({},{})".format(v, w) for (v, w) in x_pairs]
+            self.num_representable_colors = {
+                u: len(set(
+                    self.instance.graph.nodes[v]["color"]
+                    for v in self.representable_by[u]
+                ))
+                for u in self.instance.graph.nodes
+            }
+
+            size_pairs = [
+                (u, s) for u in self.instance.graph
+                for s in range(1, self.num_representable_colors[u] + 1)
+            ]
+            self.d = self.grb.addVars(size_pairs, vtype=GRB.BINARY, name="d")
+            self.grb.setObjective(
+                quicksum(s * (s - 1) // 2 * self.d[u, s] for u, s in size_pairs),
+                GRB.MAXIMIZE,
             )
-
-            self.grb._G = self.instance.graph
-            self.grb._x = self.x
-            self.grb._f = self.f
-            self.grb._z = self.z
-
-            obj = LinExpr()
-            for (v,w) in x_pairs:
-                obj += self.x[(v, w)]
-            self.grb.setObjective(obj, GRB.MAXIMIZE)
+            self.grb.addConstrs(
+                (
+                    quicksum(self.d[u, s] for s in range(1, self.num_representable_colors[u] + 1))
+                    == self.z[u, u]
+                    for u in self.instance.graph
+                ),
+                name="chooseSize",
+            )
+            self.grb.addConstrs(
+                (
+                    quicksum(s * self.d[u, s] for s in range(1, self.num_representable_colors[u] + 1))
+                    == quicksum(self.z[u, v] for v in self.representable_by[u])
+                    for u in self.instance.graph
+                ),
+                name="matchSize",
+            )
 
             self.grb.addConstrs(
                 (
@@ -232,56 +257,13 @@ class MECRepresentativeFormulation:
                 (
                     quicksum(self.f[(u,w,v)] for w in self.instance.graph[v]
                              if v in self.representable_by[u] and w in self.representable_by[u])
-                    <= (len(self.representable_by[u])-1)*self.z[(u, v)]
+                    <= (self.num_representable_colors[u]-1)*self.z[(u, v)]
                     for u in self.instance.graph.nodes 
                     for v in self.representable_by[u] if v!=u
                 ),
                 name="fConstr3"
             )
 
-            self.grb.addConstrs(
-                (
-                    self.x[min(v, w), max(v, w)] <= 1 + self.z[(u, v)] - self.z[(u, w)]
-                    for u in self.instance.graph.nodes
-                    for v in self.representable_by[u]
-                    for w in self.representable_by[u]
-                    if u <= v and v < w
-                ),
-                name="xConstr1"
-            )
-
-            self.grb.addConstrs(
-                (
-                    self.x[min(v, w), max(v, w)] <= 1 + self.z[(u, w)] - self.z[(u, v)]
-                    for u in self.instance.graph.nodes
-                    for v in self.representable_by[u]
-                    for w in self.representable_by[u]
-                    if u <= v and v < w
-                ),
-                name="xConstr2"
-            )
-
-            self.grb.addConstrs(
-                (
-                    self.x[min(v, w), max(v, w)] <= 1 - self.z[(u, v)]
-                    for u in self.instance.graph.nodes
-                    for v in self.representable_by[u]
-                    for w in self.instance.graph.nodes
-                    if w not in self.representable_by[u] and u <= v and v < w
-                ),
-                name="yConstr3"
-            )
-
-            self.grb.addConstrs(
-                (
-                    self.x[min(v, w), max(v, w)] <= 1 - self.z[(u, w)]
-                    for u in self.instance.graph.nodes
-                    for v in self.instance.graph.nodes
-                    for w in self.representable_by[u]
-                    if v not in self.representable_by[u] and u <= v and v < w
-                ),
-                name="yConstr4"
-            )
             return "OK"
 
         except gp.GurobiError as e:
@@ -294,7 +276,8 @@ class MECRepresentativeFormulation:
 
     def solve(self):
         try:
-            self.grb.setParam('TimeLimit', self.timelimit)
+            remaining = self.timelimit - self.preprocessing_time
+            self.grb.setParam("TimeLimit", max(0.0, remaining))
             self.grb.setParam('Threads', 1)
 
             self.grb.optimize()

@@ -53,10 +53,17 @@ class MCCRepresentativeFormulation:
             self.all_sh_paths = {
                 node: nx.single_source_shortest_path(
                     nx.subgraph(self.instance.graph, [node] + [n for n in self.instance.graph
-                                                      if self.instance.graph.nodes[n]['color'] != self.instance.graph.nodes[node]['color']
+                                                               if self.instance.graph.nodes[n]['color'] !=
+                                                               self.instance.graph.nodes[node]['color']
                                                                and n > node]),
                     source=node,
-                    cutoff=len(self.instance.colors) - 1
+                    cutoff=len(set(
+                        self.instance.graph.nodes[n]['color']
+                        for n in [node] + [
+                            n for n in self.instance.graph
+                            if self.instance.graph.nodes[n]['color'] != self.instance.graph.nodes[node]['color']
+                            and n > node
+                        ])) - 1
                 )
                 for node in self.instance.graph.nodes
             }
@@ -66,29 +73,31 @@ class MCCRepresentativeFormulation:
                     if u <= w and self.representable_matrix[u][w] is None:
                         self.representable_matrix[u][w] = False
                 unknown_targets = [v for v in self.representable_matrix[u] if self.representable_matrix[u][v] is None]
-                sorted_unknown_targets = sorted(unknown_targets, key=lambda x: len(self.all_sh_paths[u][x]), reverse=True)
+                sorted_unknown_targets = sorted(unknown_targets, key=lambda x: len(self.all_sh_paths[u][x]),
+                                                reverse=True)
                 for v in sorted_unknown_targets:
                     if self.representable_matrix[u][v] is not None:
                         continue
                     colors_in_this_path = set([self.instance.graph.nodes[w]['color'] for w in self.all_sh_paths[u][v]])
-                    if len(colors_in_this_path) == len(self.all_sh_paths[u][v]):
+                    if len(colors_in_this_path) == len(self.all_sh_paths[u][v]):  # self.all_sh_paths[u][v] is colorful
                         for w1, w2 in list(combinations(self.all_sh_paths[u][v], 2)):
                             self.representable_matrix[min(w1, w2)][max(w1, w2)] = True
 
             for u in self.instance.graph.nodes:
                 existing_MIP = False
                 unknown_targets = [v for v in self.representable_matrix[u] if self.representable_matrix[u][v] is None]
-                sorted_unknown_targets = sorted(unknown_targets, key=lambda x: len(self.all_sh_paths[u][x]), reverse=True)
+                sorted_unknown_targets = sorted(unknown_targets, key=lambda x: len(self.all_sh_paths[u][x]),
+                                                reverse=True)
                 for v in sorted_unknown_targets:
                     if self.representable_matrix[u][v] is not None:
                         continue
                     if not existing_MIP:
                         instance_Vu = CCInstance(graph=nx.subgraph(
                             self.instance.graph, [u] + [n for n in self.instance.graph
-                                                           if self.instance.graph.nodes[n]['color'] !=
-                                                           self.instance.graph.nodes[u]['color']
-                                                           and n > u]),
-                            name=instance.instance_name+f"-{u}")
+                                                        if self.instance.graph.nodes[n]['color'] !=
+                                                        self.instance.graph.nodes[u]['color']
+                                                        and n > u]),
+                            name=self.instance.instance_name + f"-{u}")
                         colpathMIP = ColorfulPathMIP(
                             instance=instance_Vu,
                             timelimit=-1,
@@ -131,7 +140,7 @@ class MCCRepresentativeFormulation:
 
     def build(self):
         try:
-            self.modelID = "GurobiMCC"
+            self.modelID = "GurobiMCC-RF"
             if self.preprocessing:
                 self.modelID = self.modelID + "-PP"
 
@@ -170,6 +179,14 @@ class MCCRepresentativeFormulation:
                 vtype=GRB.CONTINUOUS,
                 name=["f({},{},{})".format(u, v, w) for (u, v, w) in f_tuples]
             )
+
+            self.num_representable_colors = {
+                u: len(set(
+                    self.instance.graph.nodes[v]["color"]
+                    for v in self.representable_by[u]
+                ))
+                for u in self.instance.graph.nodes
+            }
 
             obj = LinExpr()
             for u in self.instance.graph.nodes:
@@ -218,7 +235,7 @@ class MCCRepresentativeFormulation:
                 (
                     quicksum(self.f[(u,w,v)] for w in self.instance.graph[v]
                              if w in self.representable_by[u] and v in self.representable_by[u]) <=
-                    (len(self.representable_by[u])-1)*self.z[(u, v)]
+                    (self.num_representable_colors[u]-1)*self.z[(u, v)]
                     for u in self.instance.graph.nodes 
                     for v in self.representable_by[u] if v!=u
                 ),
@@ -236,7 +253,8 @@ class MCCRepresentativeFormulation:
 
     def solve(self):
         try:
-            self.grb.setParam('TimeLimit', self.timelimit)
+            remaining = self.timelimit - self.preprocessing_time
+            self.grb.setParam("TimeLimit", max(0.0, remaining))
             self.grb.setParam('Threads', 1)
 
             self.grb.optimize()
